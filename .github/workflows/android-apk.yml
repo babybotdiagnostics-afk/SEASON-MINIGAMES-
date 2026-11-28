@@ -1,0 +1,45 @@
+name: Android APK
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;35.0.0'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+      - name: Test and build APK
+        run: gradle :app:testDebugUnitTest :app:assembleDebug --stacktrace --no-daemon
+      - name: Name the APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk Season-Minigames.apk
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Season-Minigames-APK
+          path: Season-Minigames.apk
+          if-no-files-found: error
+      - name: Publish phone download link (main branch only)
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest Season-Minigames.apk \
+            --title "Season Minigames (latest)" \
+            --notes "Built from commit ${GITHUB_SHA::7}. Download Season-Minigames.apk below and install it." \
+            --latest

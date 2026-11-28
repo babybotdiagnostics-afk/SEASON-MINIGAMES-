@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- A cut gem: crown on top, pavilion below -->
+    <path android:fillColor="#FFF6C74A" android:pathData="M36,40 L44,30 L64,30 L72,40 Z" />
+    <path android:fillColor="#FFFFE08A" android:pathData="M44,30 L54,40 L64,30 Z" />
+    <path android:fillColor="#FFE0A22A" android:pathData="M36,40 L72,40 L54,80 Z" />
+    <path android:fillColor="#FFB97814" android:pathData="M54,40 L72,40 L54,80 Z" />
+    <path android:fillColor="#FFFFF3C4" android:pathData="M44,40 L54,40 L54,80 Z" />
+    <path android:fillColor="#FFE53935" android:pathData="M25,66 C25,62 30,60 32,64 C34,60 39,62 39,66 C39,70 32,75 32,75 C32,75 25,70 25,66 Z" />
+    <path android:fillColor="#FF2E8BE6" android:pathData="M76,62 L84,62 L86,68 L80,76 L74,68 Z" />
+</vector>
