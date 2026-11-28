@@ -83,6 +83,8 @@ public class MainActivity extends Activity {
         LinearLayout row1 = row(controls);
         button(row1, "▶  Start", Look.GOLD, 17, 56, v -> run(MinigameService.Mode.AUTO));
         button(row1, "👁  Watch", Look.TEAL, 17, 56, v -> run(MinigameService.Mode.WATCH));
+        LinearLayout rowFinish = row(controls);
+        button(rowFinish, "⏩  Auto finish", Look.GOLD, 17, 56, v -> run(MinigameService.Mode.FINISH));
         LinearLayout row2 = row(controls);
         button(row2, "■  Stop", Look.RUBY, 17, 56, v -> run(MinigameService.Mode.STOPPED));
         button(row2, "Hide window", Look.STONE, 16, 56, v -> {
@@ -90,7 +92,9 @@ public class MainActivity extends Activity {
             if (s != null) s.hideControls();
             refresh();
         });
-        text(controls, "Watch only shows what it would tap. Hide also stops the bot.", 12.5f, Look.MUTED, false)
+        text(controls, "Start plays the whole game, until the counter shows 0. Auto finish plays out whatever moves "
+            + "are left (say you played some yourself), a bit quicker. Watch only shows what it would tap. "
+            + "Hide also stops the bot.", 12.5f, Look.MUTED, false)
             .setPadding(dp(2), dp(10), dp(2), 0);
 
         // ---- game settings ----
@@ -107,7 +111,8 @@ public class MainActivity extends Activity {
         movesValue.setGravity(Gravity.CENTER);
         movesRow.addView(movesValue, new LinearLayout.LayoutParams(0, dp(50), 1.2f));
         button(movesRow, "+", Look.STONE, 22, 50, v -> changeMoves(+1));
-        text(game, "Normal mode starts with 50. The bot also reads the counter on screen; this is the backup.",
+        text(game, "The bot reads the moves counter on screen and checks it after every tap. This number is only "
+            + "a backup in case the counter can't be read.",
             12.5f, Look.MUTED, false).setPadding(dp(2), dp(8), dp(2), dp(12));
         text(game, "Strategy", 14, Look.TEXT, true);
         strategyButton = button(game, "", Look.TEAL, 16, 54, v -> {
@@ -144,6 +149,9 @@ public class MainActivity extends Activity {
             + "•  Waits for the gems to stop falling, finds every gem and works out every chain you could tap.\n"
             + "•  Goes for chains of 6+ (Color Bomb) and 24+ (Universal Bomb), and sets bombs off together for big combos.\n"
             + "•  On the last moves it just takes the most points.\n"
+            + "•  Checks the moves counter after every tap. If a tap didn't register, it doesn't count it and taps again.\n"
+            + "•  Keeps going until the counter shows 0, then shows the score.\n"
+            + "•  Plays at a human pace: every wait is different, the speed drifts, the odd longer look or short break.\n"
             + "•  Never touches Support Bomb, Fixative, Dye or anything that costs gold.\n"
             + "•  Tick \"Fast forward Color Bomb animation\" under the board: the bot gets through a game faster.\n"
             + "•  Keep the floating window below the board. Red square = stop. Holding the 💎 handle also stops it.",
@@ -201,6 +209,7 @@ public class MainActivity extends Activity {
     private static String pretty(MinigameService.Mode m) {
         switch (m) {
             case AUTO: return "playing";
+            case FINISH: return "auto finishing";
             case WATCH: return "watching";
             case PAUSED: return "paused";
             case STEP: return "one tap";
@@ -238,7 +247,8 @@ public class MainActivity extends Activity {
         s.showControls(false);
         s.setMode(mode);
         refresh();
-        if (mode == MinigameService.Mode.AUTO || mode == MinigameService.Mode.WATCH) openGame();
+        if (mode == MinigameService.Mode.AUTO || mode == MinigameService.Mode.WATCH
+            || mode == MinigameService.Mode.FINISH) openGame();
     }
 
     // ---- small view helpers ----

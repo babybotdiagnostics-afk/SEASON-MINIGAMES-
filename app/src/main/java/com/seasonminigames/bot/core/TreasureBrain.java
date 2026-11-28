@@ -7,10 +7,18 @@ import java.util.List;
 /**
  * The Treasure Breaker King player, with no Android code so it can be tested on a PC.
  *
- * Each screenshot goes through {@link #look}: find the board, wait for the gems to stop falling,
- * then (after the phone reads the moves counter) {@link #plan} picks the tap.
- * It keeps count of moves, notices a tap that did nothing (and avoids that spot for a while),
- * and knows when the game is over.
+ * Each screenshot goes through {@link #look}: find the board, read the moves counter, wait for the
+ * gems to stop falling. Then {@link #plan} picks the tap.
+ *
+ * The moves counter on screen is the boss:
+ *  - The counter drops the moment a tap registers. After every tap the bot checks it. If the
+ *    board settles and the counter hasn't moved, the tap didn't register: it isn't counted and the
+ *    bot taps again.
+ *  - A new counter reading is only believed when it fits (one less right after a tap) or when it
+ *    reads the same twice in a row, so one bad read can't throw the count off.
+ *  - The game is done when the counter shows 0 (auto finish: it keeps going until then, it never
+ *    stops on its own count). Only if the counter can't be read at all does it fall back to
+ *    counting its own taps, and even then it keeps tapping until taps stop doing anything.
  */
 public final class TreasureBrain {
     public enum Kind { WAIT, READY, TAP, FINISHED, PAUSE }
@@ -29,24 +37,29 @@ public final class TreasureBrain {
     /** Gems falling for longer than this: look anyway (sparkles can keep the board "moving"). */
     static final long MAX_SETTLE_MS = 7000;
     /** No board for this long while playing: pause and ask for help. */
-    static final long LOST_MS = 15_000;
-    /** A tap whose spot did nothing is avoided for this many moves. */
+    static final long LOST_MS = 45_000;
+    /** A spot that failed twice is avoided for this many moves. */
     static final int AVOID_FOR = 3;
+    /** Counting our own taps (counter unreadable): this many dud taps in a row after the count ran out = game over. */
+    static final int DUDS_TO_END = 3;
 
     public final Planner.Settings settings;
     private final GemDetector detector = new GemDetector();
+    private final CounterReader counterReader = new CounterReader();
     private final Settle settle = new Settle();
     private final Planner planner;
 
-    /** Moves at the start of a game (Normal mode has 50). */
+    /** Moves at the start of a game (Normal mode has 50). Only used if the counter can't be read. */
     public int movesPerGame = 50;
 
-    private int taps, lastScreenMoves = -1, score = -1;
-    private long lastTapAt, noBoardSince, startedAt;
-    private boolean awaitingResult, outOfMoves;
+    private int counter = -1, candidate = -1, candidateSeen;
+    private int taps, missed, dudsInARow, score = -1;
+    private long lastTapAt, noBoardSince;
+    private boolean awaiting, lastTapMissed;
+    private int awaitFrom = -1;
     private int[] beforeTap;
     private Box beforeBoard;
-    private int[] lastTapSpot;
+    private int[] lastTapSpot, lastMissSpot;
     private final List<int[]> avoid = new ArrayList<>();   // {x, y, movesLeftToAvoid}
 
     public TreasureBrain(Planner.Settings settings) {
@@ -55,20 +68,28 @@ public final class TreasureBrain {
     }
 
     public void reset(long now) {
-        taps = 0; lastScreenMoves = -1; score = -1;
-        lastTapAt = 0; noBoardSince = 0; startedAt = now;
-        awaitingResult = false; outOfMoves = false;
-        beforeTap = null; beforeBoard = null; lastTapSpot = null;
+        counter = -1; candidate = -1; candidateSeen = 0;
+        taps = 0; missed = 0; dudsInARow = 0; score = -1;
+        lastTapAt = 0; noBoardSince = 0;
+        awaiting = false; lastTapMissed = false; awaitFrom = -1;
+        beforeTap = null; beforeBoard = null; lastTapSpot = null; lastMissSpot = null;
         avoid.clear();
         settle.reset();
     }
 
+    /** Taps the game actually took. */
     public int taps() { return taps; }
+    /** Taps that didn't register and were redone. */
+    public int missed() { return missed; }
     public int score() { return score; }
+    /** The moves counter as last confirmed on screen, or -1. */
+    public int counter() { return counter; }
+    /** True if the last tap didn't register (the bot waits a little longer before the retry). */
+    public boolean lastTapMissed() { return lastTapMissed; }
 
     /** Moves left including the next one, or -1 if unknown. */
     public int movesLeft() {
-        if (lastScreenMoves >= 0) return lastScreenMoves;
+        if (counter >= 0) return counter;
         return movesPerGame > 0 ? Math.max(0, movesPerGame - taps) : -1;
     }
 
@@ -78,48 +99,55 @@ public final class TreasureBrain {
         if (!r.found()) {
             if (noBoardSince == 0) noBoardSince = now;
             settle.reset();
-            if (outOfMoves && now - noBoardSince > 1500) return new Decision(Kind.FINISHED, "Game over", r, null);
+            if (counter == 0 && now - noBoardSince > 1500) return new Decision(Kind.FINISHED, "Game over", r, null);
             if (taps > 0 && now - noBoardSince > LOST_MS)
                 return new Decision(Kind.PAUSE, "Can't see the Treasure Breaker King board", r, null);
+            if (taps > 0 && now - noBoardSince > 4000)
+                return new Decision(Kind.WAIT, "Board not visible, waiting (" + (now - noBoardSince) / 1000 + "s)", r, null);
             return new Decision(Kind.WAIT, taps == 0
                 ? "Open Treasure Breaker King and start a game" : "Waiting for the board", r, null);
         }
         noBoardSince = 0;
+
+        readCounter(frame, r.board);
+        if (awaiting && counter >= 0 && awaitFrom >= 0 && counter < awaitFrom) confirmTap();
+
         boolean still = settle.feed(frame, r.board);
         boolean timeUp = lastTapAt > 0 && now - lastTapAt > MAX_SETTLE_MS;
         if (!still && !timeUp) return new Decision(Kind.WAIT, "Gems falling…", r, null);
         if (r.gems.size() < 25 && !timeUp) return new Decision(Kind.WAIT, "Board filling up…", r, null);
 
-        if (awaitingResult) {
-            awaitingResult = false;
-            if (beforeTap != null && sameBoard(r.board) &&
-                Settle.diff(beforeTap, Settle.thumb(frame, r.board)) < 1.2) {
-                // Nothing happened: the tap didn't count. Don't count it and avoid that spot.
-                taps = Math.max(0, taps - 1);
-                if (lastScreenMoves >= 0) lastScreenMoves++;
-                outOfMoves = false;
-                if (lastTapSpot != null) avoid.add(new int[] { lastTapSpot[0], lastTapSpot[1], AVOID_FOR });
+        if (awaiting) {
+            if (counter >= 0 && awaitFrom >= 0) {
+                // Settled and the counter never moved: the game didn't take the tap.
+                tapMissed();
+            } else if (beforeTap != null && sameBoard(r.board)
+                && Settle.diff(beforeTap, Settle.thumb(frame, r.board)) < 1.2) {
+                tapMissed();   // no counter to go by, but nothing on the board changed either
+            } else {
+                confirmTap();
             }
         }
         beforeTap = Settle.thumb(frame, r.board);
         beforeBoard = r.board;
-        if (outOfMoves) return new Decision(Kind.FINISHED, "Out of moves", r, null);
-        return new Decision(Kind.READY, "Board is still", r, null);
+
+        if (counter == 0) return new Decision(Kind.FINISHED, "Out of moves", r, null);
+        if (counter < 0 && movesPerGame > 0 && taps >= movesPerGame && dudsInARow >= DUDS_TO_END)
+            return new Decision(Kind.FINISHED, "Out of moves", r, null);
+        return new Decision(Kind.READY, lastTapMissed ? "Last tap didn't register, tapping again" : "Board is still", r, null);
     }
 
     /**
      * Step 2: choose the tap.
-     * @param screenMoves the moves counter read off the screen, or -1 if it couldn't be read
      * @param screenScore the score read off the screen, or -1
      */
-    public Decision plan(GemDetector.Result seen, int screenMoves, int screenScore) {
+    public Decision plan(GemDetector.Result seen, int screenScore) {
         if (screenScore >= 0 && screenScore >= score) score = screenScore;
-        if (screenMoves >= 0 && plausibleMoves(screenMoves)) lastScreenMoves = screenMoves;
+        if (counter == 0) return new Decision(Kind.FINISHED, "Out of moves", seen, null);
         int left = movesLeft();
-        if (left == 0) {
-            outOfMoves = true;
-            return new Decision(Kind.FINISHED, "Out of moves", seen, null);
-        }
+        // Our own count says we're done but the game still has the board up: keep going (auto finish),
+        // treating every tap as the last one.
+        if (left == 0) left = 1;
         List<int[]> spots = new ArrayList<>();
         for (int[] a : avoid) spots.add(new int[] { a[0], a[1] });
         Planner.Move m = planner.choose(seen.gems, seen.gemSize, left, spots);
@@ -127,14 +155,12 @@ public final class TreasureBrain {
         return new Decision(Kind.TAP, m.describe(), seen, m);
     }
 
-    /** Call once the tap has really been made. */
+    /** Call once the tap gesture has been sent. */
     public void onTapped(int x, int y, long now) {
-        taps++;
-        if (lastScreenMoves > 0) lastScreenMoves--;
-        if (movesLeft() == 0) outOfMoves = true;
+        awaiting = true;
+        awaitFrom = counter;
         lastTapAt = now;
         lastTapSpot = new int[] { x, y };
-        awaitingResult = true;
         settle.reset();
         for (Iterator<int[]> it = avoid.iterator(); it.hasNext(); ) {
             int[] a = it.next();
@@ -142,11 +168,43 @@ public final class TreasureBrain {
         }
     }
 
-    /** Where the moves counter is: top right, above the board. */
-    public static Box movesBox(Box board) {
-        int bw = board.width();
-        return new Box(board.left + (int) (bw * 0.93), board.top - (int) (bw * 0.20),
-            board.right + (int) (bw * 0.12), board.top - (int) (bw * 0.075));
+    private void confirmTap() {
+        awaiting = false;
+        lastTapMissed = false;
+        dudsInARow = 0;
+        taps++;
+    }
+
+    private void tapMissed() {
+        awaiting = false;
+        lastTapMissed = true;
+        missed++;
+        dudsInARow++;
+        // Same spot failing twice in a row: try a different gem for a few moves.
+        if (lastTapSpot != null && lastMissSpot != null
+            && Math.hypot(lastTapSpot[0] - lastMissSpot[0], lastTapSpot[1] - lastMissSpot[1]) < 60) {
+            avoid.add(new int[] { lastTapSpot[0], lastTapSpot[1], AVOID_FOR });
+        }
+        lastMissSpot = lastTapSpot;
+    }
+
+    /** Only believe a new counter value if it fits what just happened or reads the same twice. */
+    void acceptCounterReading(int v) {
+        if (v < 0 || v > 99) return;
+        if (v == counter) { candidate = -1; candidateSeen = 0; return; }
+        boolean fitsTap = awaiting && counter >= 0 && v == counter - 1;
+        if (fitsTap) { counter = v; candidate = -1; candidateSeen = 0; return; }
+        if (v == candidate) candidateSeen++;
+        else { candidate = v; candidateSeen = 1; }
+        if (candidateSeen >= 2) {
+            counter = v;
+            candidate = -1; candidateSeen = 0;
+        }
+    }
+
+    private void readCounter(Frame frame, Box board) {
+        CounterReader.Reading r = counterReader.read(frame, board);
+        if (r.ok()) acceptCounterReading(r.value);
     }
 
     /** Where the score is: the red bar above the board. */
@@ -154,13 +212,6 @@ public final class TreasureBrain {
         int bw = board.width();
         return new Box(board.left + (int) (bw * 0.15), board.top - (int) (bw * 0.20),
             board.right - (int) (bw * 0.15), board.top - (int) (bw * 0.075));
-    }
-
-    /** Read numbers are only trusted if they fit what we know (counter only goes down, slowly). */
-    boolean plausibleMoves(int v) {
-        if (v < 0 || v > 99) return false;
-        if (lastScreenMoves < 0) return taps == 0 || Math.abs(v - Math.max(0, movesPerGame - taps)) <= 5 || movesPerGame <= 0;
-        return v <= lastScreenMoves && v >= lastScreenMoves - 2;
     }
 
     private boolean sameBoard(Box b) {

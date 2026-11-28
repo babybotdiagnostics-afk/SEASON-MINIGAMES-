@@ -55,7 +55,7 @@ import java.util.concurrent.Executors;
  * tested away from the phone.
  */
 public final class MinigameService extends AccessibilityService {
-    public enum Mode { STOPPED, WATCH, STEP, AUTO, PAUSED }
+    public enum Mode { STOPPED, WATCH, STEP, AUTO, FINISH, PAUSED }
 
     static final String PREFS = "treasure_breaker_king";
 
@@ -67,7 +67,7 @@ public final class MinigameService extends AccessibilityService {
     private volatile long lastGestureAt, lastShotAt, lastSavedAt;
     private volatile String lastWindowPackage = "";
     private volatile String lastMove = "";
-    private volatile int movesLeftShown = -1;
+    private volatile int movesLeftShown = -1, lastPoints;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -85,7 +85,7 @@ public final class MinigameService extends AccessibilityService {
     private final Runnable cycle = new Runnable() {
         @Override public void run() {
             Mode m = mode;
-            boolean active = m == Mode.WATCH || m == Mode.STEP || m == Mode.AUTO;
+            boolean active = m == Mode.WATCH || m == Mode.STEP || m == Mode.AUTO || m == Mode.FINISH;
             long now = SystemClock.elapsedRealtime();
             // Android allows about three screenshots a second.
             if (active && !busy && !tapPending && now - lastGestureAt > 450 && now - lastShotAt > 340) inspect();
@@ -133,7 +133,8 @@ public final class MinigameService extends AccessibilityService {
     public void setMode(Mode next) {
         Mode before = mode;
         mode = next;
-        if (next == Mode.AUTO || next == Mode.STEP || next == Mode.WATCH) {
+        pace.fast = next == Mode.FINISH;
+        if (next == Mode.AUTO || next == Mode.STEP || next == Mode.WATCH || next == Mode.FINISH) {
             if (before == Mode.STOPPED) {
                 SharedPreferences p = prefs();
                 final int moves = p.getInt("moves_per_game", 50);
@@ -150,7 +151,8 @@ public final class MinigameService extends AccessibilityService {
         }
         if (next == Mode.STOPPED) collapseControls();
         switch (next) {
-            case AUTO: setStatus("Running"); break;
+            case AUTO: setStatus("Running until every move is used"); break;
+            case FINISH: setStatus("Auto finish: playing out every move left, quicker"); break;
             case WATCH: setStatus("Watching only, no taps"); break;
             case STEP: setStatus("Will do one tap"); break;
             case PAUSED: setStatus("Paused"); break;
@@ -263,6 +265,7 @@ public final class MinigameService extends AccessibilityService {
         TreasureBrain.Decision d = brain.look(frame, overlay, now);
         switch (d.kind) {
             case WAIT:
+                movesLeftShown = brain.movesLeft();
                 setStatus(withMoves(d.reason));
                 done(bmp);
                 return;
@@ -278,24 +281,26 @@ public final class MinigameService extends AccessibilityService {
                 return;
             case FINISHED:
                 if (d.seen.found()) {
-                    readNumbers(bmp, d.seen.board, (moves, score) -> {
-                        brain.plan(d.seen, moves, score);   // records the final score
-                        finishGame(brain.score(), brain.taps());
+                    readScore(bmp, d.seen.board, score -> {
+                        brain.plan(d.seen, score);   // records the final score
+                        finishGame(brain.score(), brain.taps(), brain.missed());
                     });
                 } else {
-                    finishGame(brain.score(), brain.taps());
+                    finishGame(brain.score(), brain.taps(), brain.missed());
                     done(bmp);
                 }
                 return;
             case READY:
-                readNumbers(bmp, d.seen.board, (moves, score) -> {
-                    TreasureBrain.Decision p = brain.plan(d.seen, moves, score);
-                    movesLeftShown = brain.movesLeft();
-                    if (p.kind == TreasureBrain.Kind.FINISHED) { finishGame(brain.score(), brain.taps()); return; }
+                movesLeftShown = brain.movesLeft();
+                final boolean retry = brain.lastTapMissed();
+                if (retry) setStatus(withMoves(d.reason));
+                readScore(bmp, d.seen.board, score -> {
+                    TreasureBrain.Decision p = brain.plan(d.seen, score);
+                    if (p.kind == TreasureBrain.Kind.FINISHED) { finishGame(brain.score(), brain.taps(), brain.missed()); return; }
                     if (p.kind != TreasureBrain.Kind.TAP) { setStatus(withMoves(p.reason)); return; }
                     final double gem = d.seen.gemSize;
                     tapPending = true;   // no new screenshot until this tap is done or dropped
-                    main.post(() -> act(p, gem, w, h, shotAt));
+                    main.post(() -> act(p, gem, w, h, shotAt, retry));
                 });
                 return;
             default:
@@ -308,50 +313,41 @@ public final class MinigameService extends AccessibilityService {
         busy = false;
     }
 
-    interface Numbers { void read(int moves, int score); }
+    interface Score { void read(int score); }
 
     /**
-     * Reads the moves counter and score above the board with on-device text reading, then calls
-     * back on the worker thread with -1 for anything it couldn't read. Recycles the bitmap and
-     * clears busy once the callback has run.
+     * Reads the score above the board with on-device text reading (only for the score history; the
+     * moves counter is read from the pixels by the brain), then calls back on the worker thread with
+     * -1 if it couldn't. Recycles the bitmap and clears busy once the callback has run.
      */
-    private void readNumbers(Bitmap bmp, Box board, Numbers then) {
-        Box mb = TreasureBrain.movesBox(board), sb = TreasureBrain.scoreBox(board);
-        int left = clampInt(Math.min(mb.left, sb.left), 0, bmp.getWidth() - 1);
-        int right = clampInt(Math.max(mb.right, sb.right), left + 1, bmp.getWidth());
-        int top = clampInt(Math.min(mb.top, sb.top), 0, bmp.getHeight() - 1);
-        int bottom = clampInt(Math.max(mb.bottom, sb.bottom), top + 1, bmp.getHeight());
+    private void readScore(Bitmap bmp, Box board, Score then) {
+        Box sb = TreasureBrain.scoreBox(board);
+        int left = clampInt(sb.left, 0, bmp.getWidth() - 1);
+        int right = clampInt(sb.right, left + 1, bmp.getWidth());
+        int top = clampInt(sb.top, 0, bmp.getHeight() - 1);
+        int bottom = clampInt(sb.bottom, top + 1, bmp.getHeight());
         final Bitmap strip;
         try {
             strip = Bitmap.createBitmap(bmp, left, top, right - left, bottom - top);
         } catch (RuntimeException e) {
             bmp.recycle();
-            safeRun(() -> then.read(-1, -1));
+            safeRun(() -> then.read(-1));
             return;
         }
-        bmp.recycle();   // busy stays on until the numbers are read and the tap is chosen
-        final int ox = left;
+        bmp.recycle();   // busy stays on until the score is read and the tap is chosen
         recognizer.process(InputImage.fromBitmap(strip, 0))
             .addOnSuccessListener(worker, text -> {
-                int moves = -1, score = -1;
+                int score = -1;
                 for (Text.TextBlock block : text.getTextBlocks()) {
-                    for (Text.Line line : block.getLines()) {
-                        Rect r = line.getBoundingBox();
-                        if (r == null) continue;
-                        int cx = ox + r.centerX();
-                        int v = TreasureBrain.digits(line.getText());
-                        if (v < 0) continue;
-                        if (cx >= mb.left && cx < mb.right) moves = v;
-                        else if (cx >= sb.left && cx < sb.right) score = Math.max(score, v);
-                    }
+                    for (Text.Line line : block.getLines()) score = Math.max(score, TreasureBrain.digits(line.getText()));
                 }
                 strip.recycle();
-                final int m = moves, s = score;
-                safeRun(() -> then.read(m, s));
+                final int sc = score;
+                safeRun(() -> then.read(sc));
             })
             .addOnFailureListener(worker, e -> {
                 strip.recycle();
-                safeRun(() -> then.read(-1, -1));
+                safeRun(() -> then.read(-1));
             });
     }
 
@@ -360,15 +356,16 @@ public final class MinigameService extends AccessibilityService {
         finally { busy = false; }
     }
 
-    private void act(TreasureBrain.Decision d, double gemSize, int w, int h, long shotAt) {
+    private void act(TreasureBrain.Decision d, double gemSize, int w, int h, long shotAt, boolean retry) {
         Mode m = mode;
-        if (m != Mode.AUTO && m != Mode.STEP) {
+        if (m != Mode.AUTO && m != Mode.STEP && m != Mode.FINISH) {
             tapPending = false;
             if (m == Mode.WATCH) setStatus(withMoves("Would tap: " + d.reason));
             return;
         }
         long now = SystemClock.elapsedRealtime();
-        long delay = Math.max(40, pace.thinkMs(now) - (now - shotAt));
+        long delay = Math.max(40, pace.thinkMs(now, lastPoints) - (now - shotAt));
+        if (retry) delay += pace.retryMs();   // give the game a moment before tapping again
         final int[] at = pace.near(d.move.tap.x, d.move.tap.y, gemSize);
         main.postDelayed(() -> realTap(d, at, w, h, m), delay);
     }
@@ -382,6 +379,8 @@ public final class MinigameService extends AccessibilityService {
         }
         Path p = new Path();
         p.moveTo(clamp(at[0], 1, w - 2), clamp(at[1], 1, h - 2));
+        int[] lift = pace.wobble(at);
+        if (lift != at) p.lineTo(clamp(lift[0], 1, w - 2), clamp(lift[1], 1, h - 2));
         GestureDescription g = new GestureDescription.Builder()
             .addStroke(new GestureDescription.StrokeDescription(p, 0, pace.pressMs())).build();
         boolean started = dispatchGesture(g, new GestureResultCallback() {
@@ -390,6 +389,7 @@ public final class MinigameService extends AccessibilityService {
                 lastGestureAt = t;
                 tapPending = false;
                 lastMove = d.reason;
+                lastPoints = d.move.points;
                 worker.execute(() -> {
                     brain.onTapped(at[0], at[1], t);
                     movesLeftShown = brain.movesLeft();
@@ -410,13 +410,15 @@ public final class MinigameService extends AccessibilityService {
         }
     }
 
-    private void finishGame(int score, int taps) {
-        String result = score >= 0 ? "Game over · score " + score + " · " + taps + " taps" : "Game over · " + taps + " taps";
+    private void finishGame(int score, int taps, int missed) {
+        String extra = taps + " moves" + (missed > 0 ? " · " + missed + " taps redone" : "");
+        String result = score >= 0 ? "Game over · score " + score + " · " + extra : "Game over · " + extra;
         if (score >= 0) {
             SharedPreferences p = prefs();
             String hist = p.getString("history", "");
             String stamp = new SimpleDateFormat("MMM d HH:mm", Locale.US).format(new Date());
-            String line = stamp + "  ·  " + score + " pts  ·  " + (settings.saveBombs ? "bomb builder" : "greedy");
+            String line = stamp + "  ·  " + score + " pts  ·  " + (settings.saveBombs ? "bomb builder" : "greedy")
+                + (missed > 0 ? "  ·  " + missed + " redone" : "");
             String next = hist.isEmpty() ? line : line + "\n" + hist;
             String[] rows = next.split("\n");
             StringBuilder keep = new StringBuilder();
@@ -436,7 +438,9 @@ public final class MinigameService extends AccessibilityService {
 
     private String withMoves(String s) {
         int left = movesLeftShown;
-        return left >= 0 ? left + " moves left · " + s : s;
+        int counter = brain.counter();   // a plain int read; fine across threads for a status line
+        String tag = left < 0 ? "" : left + (counter >= 0 ? " moves left" : " moves left (counting)") + " · ";
+        return tag + s;
     }
 
     /** Saves what the bot saw to Pictures/SeasonMinigames so it can be sent over for fixing. */
@@ -475,6 +479,7 @@ public final class MinigameService extends AccessibilityService {
     private String handleLabel() {
         switch (mode) {
             case AUTO: return movesLeftShown >= 0 ? "💎 ▶ " + movesLeftShown : "💎 ▶";
+            case FINISH: return movesLeftShown >= 0 ? "💎 ⏩ " + movesLeftShown : "💎 ⏩";
             case PAUSED: return "💎 ⏸";
             case WATCH: return "💎 👁";
             default: return "💎 ☰";
@@ -637,7 +642,7 @@ public final class MinigameService extends AccessibilityService {
         expandedControls = body;
 
         TextView hint = new TextView(this);
-        hint.setText("Start a Treasure Breaker King game, then START. Keep this window off the board. Red square = stop.");
+        hint.setText("START plays the whole game. AUTO FINISH plays out whatever moves are left, quicker. Keep this window off the board. Red square = stop.");
         hint.setTextColor(0xFFD8CFB8);
         body.addView(hint);
         sized(() -> {
@@ -658,9 +663,13 @@ public final class MinigameService extends AccessibilityService {
         control("PAUSE", Look.STONE, second, () -> setMode(Mode.PAUSED));
         control("■ STOP", Look.RUBY, second, () -> setMode(Mode.STOPPED));
         control("HIDE", Look.STONE, second, this::hideControls);
+        LinearLayout fourth = new LinearLayout(this);
+        fourth.setOrientation(LinearLayout.HORIZONTAL);
+        control("⏩ AUTO FINISH", Look.GOLD, fourth, () -> setMode(Mode.FINISH));
         control("⚙  SETTINGS & SCORES", Look.TEAL, third, this::openSettings);
         body.addView(first);
         body.addView(second);
+        body.addView(fourth);
         body.addView(third);
 
         // --- status line + resize grip ---
