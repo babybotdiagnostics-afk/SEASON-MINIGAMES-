@@ -34,6 +34,21 @@ Each move it:
 
 It never touches Support Bomb, Fixative, Dye or anything that costs gold.
 
+## Move tracking
+
+The tracker keeps the 300 most recent verified moves per strategy on the phone. Each row records
+the raw prediction, actual score increase, chain size, predicted bombs used and created, and the
+counter before the tap. Rows require a one-move decrease and two matching readings of the score
+on a settled board. Settings & Scores shows the sample count and mean points for the selected
+strategy. **Copy stats** copies its CSV to the clipboard. The created-bomb column uses 0 for
+none, 1 for a Color Bomb, and 2 for a Universal Bomb.
+
+**Learned values** starts off. Enable it before starting a new run to adjust the planner's
+expected points for plain clears, single-bomb clears, and multiple-bomb clears based on the
+strategy's own recent results. Adjustments start after eight samples in the relevant group and
+are capped at 35% of the prediction or 12 points, whichever is smaller. Original and learned
+runs have separate high scores. For a fair comparison, play repeated runs in the same game mode.
+
 ## Offline comparison
 
 All three strategies started from the same recorded board and played 50 moves on each of 40 paired refill seeds. The benchmark uses staggered columns and seeded drops. The game engine's actual physics, score, and leaderboard were outside this test.

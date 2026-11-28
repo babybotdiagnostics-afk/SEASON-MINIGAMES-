@@ -60,7 +60,7 @@ final class Lookahead {
             double bestNext = 0;
             for (Planner.Move reply : planner.candidates(settled, size, moves > 0 ? moves - 1 : -1, null)) {
                 // Price a future bomb only when there is a turn available to use it.
-                double value = reply.points;
+                double value = planner.expectedPoints(reply.points, reply.bombsUsed);
                 if (moves != 2 && reply.createdBomb != null) {
                     double bombValue = reply.createdBomb == Gem.Color.UNIVERSAL
                         ? settings.universalBombValue : settings.colorBombValue;
@@ -74,7 +74,7 @@ final class Lookahead {
         }
         // Favor plays with a useful follow-up even when the new colors break the wrong way.
         double forecast = 0.85 * sum / seeds.length + 0.15 * worst;
-        return move.points + NEXT_MOVE_WEIGHT * forecast;
+        return planner.expectedPoints(move.points, move.bombsUsed) + NEXT_MOVE_WEIGHT * forecast;
     }
 
     private static Gem alternateTarget(List<Gem> gems, Planner.Move move, double size, List<int[]> avoid) {

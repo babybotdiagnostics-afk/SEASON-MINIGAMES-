@@ -102,6 +102,30 @@ public class TreasureBrainTest {
         assertEquals(412, b.score());
     }
 
+    @Test public void learnsOnceFromMatchingScoresAfterAConfirmedTap() {
+        Frame before = TestImages.load("start.jpg"), after = TestImages.load("after_first_tap.jpg");
+        TreasureBrain brain = new TreasureBrain(new Planner.Settings());
+        MoveTracker tracker = new MoveTracker("");
+        brain.configureTracker(tracker, false);
+        brain.reset(0);
+        TreasureBrain.Decision start = settle(brain, before, 0);
+        assertEquals(TreasureBrain.Kind.WAIT, brain.plan(start.seen, 0).kind);
+        TreasureBrain.Decision move = brain.plan(start.seen, 0);
+        assertEquals(TreasureBrain.Kind.TAP, move.kind);
+        brain.onTapped(move.move.tap.x, move.move.tap.y, 1000, move.move);
+        TreasureBrain.Decision settled = settle(brain, after, 1500);
+        assertEquals(49, brain.counter());
+        assertEquals(TreasureBrain.Kind.WAIT, brain.plan(settled.seen, 17).kind);
+        assertEquals(TreasureBrain.Kind.WAIT, brain.plan(settled.seen, 91).kind);
+        assertEquals(TreasureBrain.Kind.WAIT, brain.plan(settled.seen, 17).kind);
+        assertEquals(0, tracker.size());
+        assertEquals(TreasureBrain.Kind.TAP, brain.plan(settled.seen, 17).kind);
+        assertEquals(1, tracker.size());
+        assertEquals(17.0, tracker.averageActual(), 0);
+        brain.plan(settled.seen, 17);
+        assertEquals(1, tracker.size());
+    }
+
     @Test public void scoreDigits() {
         assertEquals(299, TreasureBrain.digits("299"));
         assertEquals(50, TreasureBrain.digits("5O"));

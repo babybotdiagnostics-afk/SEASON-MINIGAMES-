@@ -48,6 +48,10 @@ public final class TreasureBrain {
     private final CounterReader counterReader = new CounterReader();
     private final Settle settle = new Settle();
     private final Planner planner;
+    private MoveTracker tracker;
+    private Planner.Move trackedTap;
+    private int scoreCounter = -1, scoreCandidate = -1, acceptedScore = -1, scoreAttempts;
+    private int trackedBefore = -1, trackedMoves = -1;
 
     /** Moves at the start of a game (Normal mode has 50). Only used if the counter can't be read. */
     public int movesPerGame = 50;
@@ -67,12 +71,19 @@ public final class TreasureBrain {
         this.planner = new Planner(settings);
     }
 
+    public void configureTracker(MoveTracker tracker, boolean useLearnedValues) {
+        this.tracker = tracker;
+        settings.learnedValues = useLearnedValues ? tracker : null;
+    }
+
     public void reset(long now) {
         counter = -1; candidate = -1; candidateSeen = 0;
         taps = 0; missed = 0; dudsInARow = 0; score = -1;
         lastTapAt = 0; noBoardSince = 0;
         awaiting = false; lastTapMissed = false; awaitFrom = -1;
         beforeTap = null; beforeBoard = null; lastTapSpot = null; lastMissSpot = null;
+        trackedTap = null;
+        resetScoreCheck(-1);
         avoid.clear();
         settle.reset();
     }
@@ -82,6 +93,11 @@ public final class TreasureBrain {
     /** Taps that didn't register and were redone. */
     public int missed() { return missed; }
     public int score() { return score; }
+
+    public int finishedScore() {
+        if (tracker == null || counter != 0) return score;
+        return scoreCounter == 0 ? acceptedScore : -1;
+    }
     /** The moves counter as last confirmed on screen, or -1. */
     public int counter() { return counter; }
     /** True if the last tap didn't register (the bot waits a little longer before the retry). */
@@ -143,6 +159,11 @@ public final class TreasureBrain {
      * @param screenScore the score read off the screen, or -1
      */
     public Decision plan(GemDetector.Result seen, int screenScore) {
+        if (tracker != null && counter >= 0) {
+            if (!verifyScore(screenScore)) return new Decision(Kind.WAIT, "Verifying score…", seen, null);
+            screenScore = acceptedScore;
+            recordTrackedTap();
+        }
         if (screenScore >= 0 && screenScore >= score) score = screenScore;
         if (counter == 0) return new Decision(Kind.FINISHED, "Out of moves", seen, null);
         int left = movesLeft();
@@ -156,8 +177,46 @@ public final class TreasureBrain {
         return new Decision(Kind.TAP, m.describe(), seen, m);
     }
 
+    private boolean verifyScore(int reading) {
+        if (scoreCounter != counter) resetScoreCheck(counter);
+        if (acceptedScore >= 0 || scoreAttempts >= 4) return true;
+        scoreAttempts++;
+        boolean awaitingPoints = trackedTap != null && counter == trackedMoves - 1;
+        if (reading >= 0 && reading == scoreCandidate && (!awaitingPoints || reading > trackedBefore)) {
+            acceptedScore = reading;
+            return true;
+        }
+        scoreCandidate = reading;
+        return scoreAttempts >= 4;
+    }
+
+    private void resetScoreCheck(int moves) {
+        scoreCounter = moves;
+        scoreAttempts = 0;
+        scoreCandidate = -1;
+        acceptedScore = -1;
+    }
+
+    private void recordTrackedTap() {
+        Planner.Move move = trackedTap;
+        trackedTap = null;
+        if (move == null || counter != trackedMoves - 1 || acceptedScore <= trackedBefore) return;
+        int created = move.createdBomb == null ? 0 : move.createdBomb == Gem.Color.UNIVERSAL ? 2 : 1;
+        tracker.record(acceptedScore - trackedBefore, move.points, move.chain.size(), move.bombsUsed,
+            created, trackedMoves);
+    }
+
     /** Call once the tap gesture has been sent. */
     public void onTapped(int x, int y, long now) {
+        onTapped(x, y, now, null);
+    }
+
+    public void onTapped(int x, int y, long now, Planner.Move move) {
+        trackedTap = tracker != null && acceptedScore >= 0 && scoreCounter == counter && counter > 0
+            ? move : null;
+        trackedBefore = acceptedScore;
+        trackedMoves = counter;
+        resetScoreCheck(-1);
         awaiting = true;
         awaitFrom = counter;
         lastTapAt = now;
@@ -177,6 +236,7 @@ public final class TreasureBrain {
     }
 
     private void tapMissed() {
+        trackedTap = null;
         awaiting = false;
         lastTapMissed = true;
         missed++;

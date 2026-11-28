@@ -2,6 +2,8 @@ package com.seasonminigames.bot;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Typeface;
@@ -16,7 +18,9 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+import com.seasonminigames.bot.core.MoveTracker;
 import com.seasonminigames.bot.core.Planner;
+import java.util.Locale;
 
 /**
  * The app screen. Opening the app from the home screen pops up the floating window and goes
@@ -30,6 +34,7 @@ public class MainActivity extends Activity {
     private final Handler main = new Handler(Looper.getMainLooper());
     private boolean autoLaunch;
     private TextView statusPill, serviceButton, movesValue, strategyButton, scores;
+    private TextView learningButton, trackerSummary;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -129,6 +134,20 @@ public class MainActivity extends Activity {
         scores = text(scoreCard, "", 14, Look.TEXT, false);
         scores.setLineSpacing(dp(3), 1f);
 
+        LinearLayout tracking = card(root);
+        heading(tracking, "Move tracking");
+        trackerSummary = text(tracking, "", 14, Look.TEXT, false);
+        trackerSummary.setLineSpacing(dp(3), 1f);
+        LinearLayout trackerControls = row(tracking);
+        learningButton = button(trackerControls, "", Look.TEAL, 14, 56, v -> {
+            boolean enabled = prefs.getBoolean(MinigameService.USE_LEARNED_VALUES, false);
+            prefs.edit().putBoolean(MinigameService.USE_LEARNED_VALUES, !enabled).apply();
+            refresh();
+        });
+        button(trackerControls, "Copy stats", Look.STONE, 14, 56, v -> copyMoveStats(prefs));
+        text(tracking, "The tuning setting applies when you start a new run.", 12.5f, Look.MUTED, false)
+            .setPadding(dp(2), dp(8), dp(2), 0);
+
         // ---- setup ----
         LinearLayout setup = card(root);
         heading(setup, "Setup");
@@ -195,6 +214,18 @@ public class MainActivity extends Activity {
             }).show();
     }
 
+    private void copyMoveStats(SharedPreferences prefs) {
+        Planner.Strategy strategy = MinigameService.selectedStrategy(prefs);
+        String rows = prefs.getString(MinigameService.trackerKey(strategy), "");
+        if (rows.isEmpty()) {
+            Toast.makeText(this, "No verified moves yet for " + strategy.label, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String header = "actual,predicted,chain,bombs_used,predicted_bomb_created,moves_left_before\n";
+        ClipboardManager clipboard = getSystemService(ClipboardManager.class);
+        if (clipboard != null) clipboard.setPrimaryClip(ClipData.newPlainText(strategy.label + " move stats", header + rows));
+    }
+
     private void refresh() {
         MinigameService s = MinigameService.instance;
         boolean on = s != null;
@@ -208,13 +239,27 @@ public class MainActivity extends Activity {
 
         SharedPreferences p = getSharedPreferences(MinigameService.PREFS, MODE_PRIVATE);
         movesValue.setText(String.valueOf(p.getInt("moves_per_game", 50)));
-        strategyButton.setText(MinigameService.selectedStrategy(p).label + "  ▾");
+        Planner.Strategy selected = MinigameService.selectedStrategy(p);
+        strategyButton.setText(selected.label + "  ▾");
+        boolean useLearned = p.getBoolean(MinigameService.USE_LEARNED_VALUES, false);
+        learningButton.setText(useLearned ? "Learned values on" : "Learned values off");
+        MoveTracker moves = new MoveTracker(p.getString(MinigameService.trackerKey(selected), ""));
+        if (moves.size() == 0) {
+            trackerSummary.setText(selected.label + " · No verified moves yet");
+        } else {
+            trackerSummary.setText(String.format(Locale.US,
+                "%s · %d verified moves\n%.1f actual vs. %.1f predicted points per move",
+                selected.label, moves.size(), moves.averageActual(), moves.averagePredicted()));
+        }
         int best = p.getInt("best", 0);
         String hist = p.getString("history", "");
         StringBuilder records = new StringBuilder("Best overall  ").append(best);
         for (Planner.Strategy strategy : Planner.Strategy.values()) {
-            int strategyBest = p.getInt(MinigameService.bestKey(strategy), -1);
-            records.append('\n').append(strategy.label).append("  ").append(strategyBest < 0 ? "—" : strategyBest);
+            int baseline = p.getInt(MinigameService.bestKey(strategy, false), -1);
+            int learned = p.getInt(MinigameService.bestKey(strategy, true), -1);
+            records.append('\n').append(strategy.label).append("  ·  Original ")
+                .append(baseline < 0 ? "—" : baseline).append("  ·  Learned ")
+                .append(learned < 0 ? "—" : learned);
         }
         scores.setText(hist.isEmpty()
             ? "No games yet. Scores show up here after each game."

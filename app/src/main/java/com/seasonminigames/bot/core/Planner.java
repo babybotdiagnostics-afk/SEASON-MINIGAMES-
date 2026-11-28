@@ -55,6 +55,7 @@ public final class Planner {
         /** Hold on to single bombs until they can set each other off or the game is ending. */
         public boolean saveBombs = true;
         public boolean lookAhead = false;
+        MoveTracker learnedValues;
         /** Expected extra points from a Color Bomb used later. */
         public double colorBombValue = 6;
         /** Expected extra points from a Universal Bomb used later. */
@@ -101,6 +102,10 @@ public final class Planner {
     private final Settings set;
 
     public Planner(Settings settings) { this.set = settings; }
+
+    double expectedPoints(int predicted, int bombs) {
+        return set.learnedValues == null ? predicted : set.learnedValues.estimate(predicted, bombs);
+    }
 
     /**
      * @param movesLeft moves left in this game, including this one; 0 or less if unknown
@@ -189,7 +194,7 @@ public final class Planner {
         int points = cleared.size();
         Gem.Color created = points >= set.universalBombAt ? Gem.Color.UNIVERSAL :
             points >= set.colorBombAt ? color : null;
-        double value = points;
+        double value = expectedPoints(points, bombsUsed);
         if (!last && created != null) {
             value += created == Gem.Color.UNIVERSAL ? set.universalBombValue : set.colorBombValue;
         }

@@ -36,6 +36,8 @@ import com.google.mlkit.vision.text.TextRecognizer;
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions;
 import com.seasonminigames.bot.core.Box;
 import com.seasonminigames.bot.core.Frame;
+import com.seasonminigames.bot.core.GemDetector;
+import com.seasonminigames.bot.core.MoveTracker;
 import com.seasonminigames.bot.core.Pace;
 import com.seasonminigames.bot.core.Planner;
 import com.seasonminigames.bot.core.TreasureBrain;
@@ -58,6 +60,7 @@ public final class MinigameService extends AccessibilityService {
     public enum Mode { STOPPED, WATCH, STEP, AUTO, FINISH, PAUSED }
 
     static final String PREFS = "treasure_breaker_king";
+    static final String USE_LEARNED_VALUES = "use_learned_values";
 
     public static volatile MinigameService instance;
 
@@ -73,6 +76,9 @@ public final class MinigameService extends AccessibilityService {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Planner.Settings settings = new Planner.Settings();
     private Planner.Strategy strategy = Planner.Strategy.LOOKAHEAD;
+    private MoveTracker tracker = new MoveTracker("");
+    private long savedTrackerRevision;
+    private boolean useLearnedValues;
     private final TreasureBrain brain = new TreasureBrain(settings);   // only touched on the worker thread
     private final Pace pace = new Pace(new Random());                   // only touched on the main thread
     private TextRecognizer recognizer;
@@ -140,9 +146,14 @@ public final class MinigameService extends AccessibilityService {
                 SharedPreferences p = prefs();
                 final int moves = p.getInt("moves_per_game", 50);
                 final Planner.Strategy selected = selectedStrategy(p);
+                final boolean useLearned = p.getBoolean(USE_LEARNED_VALUES, false);
                 worker.execute(() -> {
                     strategy = selected;
                     strategy.apply(settings);
+                    tracker = new MoveTracker(p.getString(trackerKey(strategy), ""));
+                    savedTrackerRevision = tracker.revision();
+                    useLearnedValues = useLearned;
+                    brain.configureTracker(tracker, useLearnedValues);
                     brain.movesPerGame = moves;
                     brain.reset(SystemClock.elapsedRealtime());
                 });
@@ -181,7 +192,20 @@ public final class MinigameService extends AccessibilityService {
         return Planner.Strategy.fromPreference(prefs.getString("strategy", ""));
     }
 
-    static String bestKey(Planner.Strategy strategy) { return "best_" + strategy.name(); }
+    static String bestKey(Planner.Strategy strategy, boolean learned) {
+        return (learned ? "learned_best_" : "best_") + strategy.name();
+    }
+
+    static String trackerKey(Planner.Strategy strategy) { return "move_samples_" + strategy.name(); }
+
+    private TreasureBrain.Decision plan(GemDetector.Result seen, int score) {
+        TreasureBrain.Decision decision = brain.plan(seen, score);
+        if (tracker.revision() != savedTrackerRevision) {
+            prefs().edit().putString(trackerKey(strategy), tracker.encode()).apply();
+            savedTrackerRevision = tracker.revision();
+        }
+        return decision;
+    }
 
     private void openSettings() {
         Intent i = new Intent(this, MainActivity.class)
@@ -290,11 +314,15 @@ public final class MinigameService extends AccessibilityService {
             case FINISHED:
                 if (d.seen.found()) {
                     readScore(bmp, d.seen.board, score -> {
-                        brain.plan(d.seen, score);   // records the final score
-                        finishGame(brain.score(), brain.taps(), brain.missed());
+                        TreasureBrain.Decision result = plan(d.seen, score);
+                        if (result.kind == TreasureBrain.Kind.WAIT) {
+                            setStatus(result.reason);
+                            return;
+                        }
+                        finishGame(brain.finishedScore(), brain.taps(), brain.missed());
                     });
                 } else {
-                    finishGame(brain.score(), brain.taps(), brain.missed());
+                    finishGame(brain.finishedScore(), brain.taps(), brain.missed());
                     done(bmp);
                 }
                 return;
@@ -303,8 +331,11 @@ public final class MinigameService extends AccessibilityService {
                 final boolean retry = brain.lastTapMissed();
                 if (retry) setStatus(withMoves(d.reason));
                 readScore(bmp, d.seen.board, score -> {
-                    TreasureBrain.Decision p = brain.plan(d.seen, score);
-                    if (p.kind == TreasureBrain.Kind.FINISHED) { finishGame(brain.score(), brain.taps(), brain.missed()); return; }
+                    TreasureBrain.Decision p = plan(d.seen, score);
+                    if (p.kind == TreasureBrain.Kind.FINISHED) {
+                        finishGame(brain.finishedScore(), brain.taps(), brain.missed());
+                        return;
+                    }
                     if (p.kind != TreasureBrain.Kind.TAP) { setStatus(withMoves(p.reason)); return; }
                     final double gem = d.seen.gemSize;
                     tapPending = true;   // no new screenshot until this tap is done or dropped
@@ -399,7 +430,7 @@ public final class MinigameService extends AccessibilityService {
                 lastMove = d.reason;
                 lastPoints = d.move.points;
                 worker.execute(() -> {
-                    brain.onTapped(at[0], at[1], t);
+                    brain.onTapped(at[0], at[1], t, d.move);
                     movesLeftShown = brain.movesLeft();
                     setStatus(withMoves("Tapped: " + d.reason));
                 });
@@ -426,13 +457,14 @@ public final class MinigameService extends AccessibilityService {
             String hist = p.getString("history", "");
             String stamp = new SimpleDateFormat("MMM d HH:mm", Locale.US).format(new Date());
             String line = stamp + "  ·  " + score + " pts  ·  " + strategy.label
+                + (useLearnedValues ? " (learned)" : "")
                 + (missed > 0 ? "  ·  " + missed + " redone" : "");
             String next = hist.isEmpty() ? line : line + "\n" + hist;
             String[] rows = next.split("\n");
             StringBuilder keep = new StringBuilder();
             for (int i = 0; i < Math.min(12, rows.length); i++) { if (i > 0) keep.append('\n'); keep.append(rows[i]); }
             int best = Math.max(p.getInt("best", 0), score);
-            String strategyBest = bestKey(strategy);
+            String strategyBest = bestKey(strategy, useLearnedValues);
             p.edit().putString("history", keep.toString()).putInt("best", best)
                 .putInt(strategyBest, Math.max(p.getInt(strategyBest, 0), score)).apply();
         }
