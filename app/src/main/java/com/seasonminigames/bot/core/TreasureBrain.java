@@ -34,7 +34,7 @@ public final class TreasureBrain {
         }
     }
 
-    /** Gems falling for longer than this: look anyway (sparkles can keep the board "moving"). */
+    /** A small amount of sparkles is acceptable after this wait. */
     static final long MAX_SETTLE_MS = 7000;
     /** No board for this long while playing: pause and ask for help. */
     static final long LOST_MS = 45_000;
@@ -114,8 +114,10 @@ public final class TreasureBrain {
 
         boolean still = settle.feed(frame, r.board);
         boolean timeUp = lastTapAt > 0 && now - lastTapAt > MAX_SETTLE_MS;
-        if (!still && !timeUp) return new Decision(Kind.WAIT, "Gems falling…", r, null);
-        if (r.gems.size() < 25 && !timeUp) return new Decision(Kind.WAIT, "Board filling up…", r, null);
+        boolean sparklesOnly = timeUp && settle.lastDiff() >= 0 && settle.lastDiff() < 3.2;
+        if (!still && !sparklesOnly) return new Decision(Kind.WAIT, "Gems falling…", r, null);
+        if (counter == 0) return new Decision(Kind.FINISHED, "Out of moves", r, null);
+        if (r.gems.size() < 25) return new Decision(Kind.WAIT, "Board filling up…", r, null);
 
         if (awaiting) {
             if (counter >= 0 && awaitFrom >= 0) {
@@ -131,7 +133,6 @@ public final class TreasureBrain {
         beforeTap = Settle.thumb(frame, r.board);
         beforeBoard = r.board;
 
-        if (counter == 0) return new Decision(Kind.FINISHED, "Out of moves", r, null);
         if (counter < 0 && movesPerGame > 0 && taps >= movesPerGame && dudsInARow >= DUDS_TO_END)
             return new Decision(Kind.FINISHED, "Out of moves", r, null);
         return new Decision(Kind.READY, lastTapMissed ? "Last tap didn't register, tapping again" : "Board is still", r, null);
@@ -150,7 +151,7 @@ public final class TreasureBrain {
         if (left == 0) left = 1;
         List<int[]> spots = new ArrayList<>();
         for (int[] a : avoid) spots.add(new int[] { a[0], a[1] });
-        Planner.Move m = planner.choose(seen.gems, seen.gemSize, left, spots);
+        Planner.Move m = planner.choose(seen.gems, seen.gemSize, left, spots, seen.board);
         if (m == null) return new Decision(Kind.WAIT, "No gems found", seen, null);
         return new Decision(Kind.TAP, m.describe(), seen, m);
     }

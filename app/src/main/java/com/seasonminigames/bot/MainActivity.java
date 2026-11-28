@@ -1,6 +1,7 @@
 package com.seasonminigames.bot;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Typeface;
@@ -15,6 +16,7 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+import com.seasonminigames.bot.core.Planner;
 
 /**
  * The app screen. Opening the app from the home screen pops up the floating window and goes
@@ -115,14 +117,10 @@ public class MainActivity extends Activity {
             + "a backup in case the counter can't be read.",
             12.5f, Look.MUTED, false).setPadding(dp(2), dp(8), dp(2), dp(12));
         text(game, "Strategy", 14, Look.TEXT, true);
-        strategyButton = button(game, "", Look.TEAL, 16, 54, v -> {
-            boolean now = !prefs.getBoolean("save_bombs", true);
-            prefs.edit().putBoolean("save_bombs", now).apply();
-            refresh();
-        });
+        strategyButton = button(game, "", Look.TEAL, 16, 54, v -> chooseStrategy(prefs));
         ((LinearLayout.LayoutParams) strategyButton.getLayoutParams()).topMargin = dp(8);
-        text(game, "Bomb builder holds single bombs until they can set each other off (or the game is ending). "
-            + "Greedy takes the most points every tap. Try both and compare the scores below.",
+        text(game, "Lookahead weighs the best follow-up after each likely refill. Bomb builder saves lone "
+            + "bombs for combos. Greedy favors the current clear. Compare your best scores below.",
             12.5f, Look.MUTED, false).setPadding(dp(2), dp(8), dp(2), 0);
 
         // ---- scores ----
@@ -145,10 +143,10 @@ public class MainActivity extends Activity {
         LinearLayout how = card(root);
         heading(how, "How it plays");
         text(how,
-            "•  Open Treasure Breaker King, press Normal Mode, then START on the floating window.\n"
+            "•  Open Treasure Breaker King, enter Challenge or Normal Mode, then tap START on the floating window.\n"
             + "•  Waits for the gems to stop falling, finds every gem and works out every chain you could tap.\n"
-            + "•  Goes for chains of 6+ (Color Bomb) and 24+ (Universal Bomb), and sets bombs off together for big combos.\n"
-            + "•  On the last moves it just takes the most points.\n"
+            + "•  Looks for 6+ gems to create Color Bombs and 23+ to create Universal Bombs.\n"
+            + "•  On the last move it takes the biggest predicted clear.\n"
             + "•  Checks the moves counter after every tap. If a tap didn't register, it doesn't count it and taps again.\n"
             + "•  Keeps going until the counter shows 0, then shows the score.\n"
             + "•  Plays at a human pace: every wait is different, the speed drifts, the odd longer look or short break.\n"
@@ -185,6 +183,18 @@ public class MainActivity extends Activity {
         refresh();
     }
 
+    private void chooseStrategy(SharedPreferences prefs) {
+        Planner.Strategy[] strategies = Planner.Strategy.values();
+        String[] labels = new String[strategies.length];
+        for (int i = 0; i < strategies.length; i++) labels[i] = strategies[i].label;
+        new AlertDialog.Builder(this).setTitle("Strategy")
+            .setSingleChoiceItems(labels, MinigameService.selectedStrategy(prefs).ordinal(), (dialog, index) -> {
+                prefs.edit().putString("strategy", strategies[index].name()).apply();
+                dialog.dismiss();
+                refresh();
+            }).show();
+    }
+
     private void refresh() {
         MinigameService s = MinigameService.instance;
         boolean on = s != null;
@@ -198,12 +208,17 @@ public class MainActivity extends Activity {
 
         SharedPreferences p = getSharedPreferences(MinigameService.PREFS, MODE_PRIVATE);
         movesValue.setText(String.valueOf(p.getInt("moves_per_game", 50)));
-        strategyButton.setText(p.getBoolean("save_bombs", true) ? "💣  Bomb builder (tap to switch)" : "⚡  Greedy (tap to switch)");
+        strategyButton.setText(MinigameService.selectedStrategy(p).label + "  ▾");
         int best = p.getInt("best", 0);
         String hist = p.getString("history", "");
+        StringBuilder records = new StringBuilder("Best overall  ").append(best);
+        for (Planner.Strategy strategy : Planner.Strategy.values()) {
+            int strategyBest = p.getInt(MinigameService.bestKey(strategy), -1);
+            records.append('\n').append(strategy.label).append("  ").append(strategyBest < 0 ? "—" : strategyBest);
+        }
         scores.setText(hist.isEmpty()
             ? "No games yet. Scores show up here after each game."
-            : "Best: " + best + "\n\n" + hist);
+            : records + "\n\n" + hist);
     }
 
     private static String pretty(MinigameService.Mode m) {

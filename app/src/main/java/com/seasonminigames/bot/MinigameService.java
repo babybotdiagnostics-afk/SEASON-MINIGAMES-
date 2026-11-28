@@ -72,6 +72,7 @@ public final class MinigameService extends AccessibilityService {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Planner.Settings settings = new Planner.Settings();
+    private Planner.Strategy strategy = Planner.Strategy.LOOKAHEAD;
     private final TreasureBrain brain = new TreasureBrain(settings);   // only touched on the worker thread
     private final Pace pace = new Pace(new Random());                   // only touched on the main thread
     private TextRecognizer recognizer;
@@ -138,9 +139,10 @@ public final class MinigameService extends AccessibilityService {
             if (before == Mode.STOPPED) {
                 SharedPreferences p = prefs();
                 final int moves = p.getInt("moves_per_game", 50);
-                final boolean saveBombs = p.getBoolean("save_bombs", true);
+                final Planner.Strategy selected = selectedStrategy(p);
                 worker.execute(() -> {
-                    settings.saveBombs = saveBombs;
+                    strategy = selected;
+                    strategy.apply(settings);
                     brain.movesPerGame = moves;
                     brain.reset(SystemClock.elapsedRealtime());
                 });
@@ -174,6 +176,12 @@ public final class MinigameService extends AccessibilityService {
     }
 
     SharedPreferences prefs() { return getSharedPreferences(PREFS, MODE_PRIVATE); }
+
+    static Planner.Strategy selectedStrategy(SharedPreferences prefs) {
+        return Planner.Strategy.fromPreference(prefs.getString("strategy", ""));
+    }
+
+    static String bestKey(Planner.Strategy strategy) { return "best_" + strategy.name(); }
 
     private void openSettings() {
         Intent i = new Intent(this, MainActivity.class)
@@ -417,14 +425,16 @@ public final class MinigameService extends AccessibilityService {
             SharedPreferences p = prefs();
             String hist = p.getString("history", "");
             String stamp = new SimpleDateFormat("MMM d HH:mm", Locale.US).format(new Date());
-            String line = stamp + "  ·  " + score + " pts  ·  " + (settings.saveBombs ? "bomb builder" : "greedy")
+            String line = stamp + "  ·  " + score + " pts  ·  " + strategy.label
                 + (missed > 0 ? "  ·  " + missed + " redone" : "");
             String next = hist.isEmpty() ? line : line + "\n" + hist;
             String[] rows = next.split("\n");
             StringBuilder keep = new StringBuilder();
             for (int i = 0; i < Math.min(12, rows.length); i++) { if (i > 0) keep.append('\n'); keep.append(rows[i]); }
             int best = Math.max(p.getInt("best", 0), score);
-            p.edit().putString("history", keep.toString()).putInt("best", best).apply();
+            String strategyBest = bestKey(strategy);
+            p.edit().putString("history", keep.toString()).putInt("best", best)
+                .putInt(strategyBest, Math.max(p.getInt(strategyBest, 0), score)).apply();
         }
         main.post(() -> {
             mode = Mode.STOPPED;

@@ -86,4 +86,32 @@ public class PlannerTest {
         Planner.Move again = p.choose(r.gems, r.gemSize, 50, avoid);
         assertTrue(again.tap != first.tap);
     }
+
+    @Test public void lookaheadBreaksAnImmediateTieByTheNextTurn() {
+        GemDetector.Result board = new GemDetector().detect(TestImages.load("after_first_tap.jpg"), null);
+        Planner.Settings settings = new Planner.Settings();
+        Planner.Strategy.LOOKAHEAD.apply(settings);
+        Planner planner = new Planner(settings);
+        Planner.Move withOneMove = planner.choose(board.gems, board.gemSize, 1, null, board.board);
+        Planner.Move withTwoMoves = planner.choose(board.gems, board.gemSize, 2, null, board.board);
+        assertEquals(Gem.Color.BLUE, withOneMove.color);
+        assertEquals(Gem.Color.YELLOW, withTwoMoves.color);
+        assertEquals(withOneMove.points, withTwoMoves.points);
+    }
+
+    @Test public void createsAUniversalBombAtExactlyTwentyThreeGems() {
+        List<Gem> gems = new ArrayList<>();
+        for (int i = 0; i < 23; i++) gems.add(g(100 + i % 6 * 100, 100 + i / 6 * 100, Gem.Color.RED));
+        Planner.Move move = new Planner(new Planner.Settings()).choose(gems, 100, 2, null);
+        assertEquals(23, move.points);
+        assertEquals(Gem.Color.UNIVERSAL, move.createdBomb);
+    }
+
+    @Test public void canTapAnIsolatedUniversalBomb() {
+        Gem universal = new Gem(200, 200, Gem.Color.UNIVERSAL, true);
+        Gem inBlast = g(450, 200, Gem.Color.BLUE);
+        Planner.Move move = new Planner(new Planner.Settings()).choose(List.of(universal, inBlast), 100, 1, null);
+        assertEquals(universal, move.tap);
+        assertEquals(2, move.points);
+    }
 }
